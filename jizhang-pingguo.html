@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="极简记账">
+    <title>极简收支 Pro - 全能编辑版</title>
+<link rel="apple-touch-icon" href="./icon-192.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
+    <style>
+        .timeline-line { width: 2px; background: #f1f5f9; position: absolute; top: 28px; bottom: -20px; left: 7px; }
+        input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .modal-overlay { background-color: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px); }
+    </style>
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="极简记账">
+
+<script>
+  // 注册 Service Worker
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js')
+        .then(reg => console.log('SW 注册成功', reg))
+        .catch(err => console.log('SW 注册失败', err));
+    });
+  }
+</script>
+</head>
+<body class="bg-slate-50 min-h-screen pb-24">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+
+        function App() {
+            // --- 状态管理 ---
+            const [records, setRecords] = useState(() => {
+                const saved = localStorage.getItem('my_ledger_v8_data');
+                return saved ? JSON.parse(saved) : [];
+            });
+            const [initialFunds, setInitialFunds] = useState(() => {
+                const saved = localStorage.getItem('my_ledger_v8_funds');
+                return saved ? parseFloat(saved) : 0;
+            });
+            const [viewMode, setViewMode] = useState('timeline');
+            const [formData, setFormData] = useState({
+                type: 'expense', amount: '', category: '餐饮', date: new Date().toISOString().split('T')[0], note: ''
+            });
+            // 正在编辑的记录
+            const [editingItem, setEditingItem] = useState(null);
+
+            const fileInputRef = useRef(null);
+
+            const categories = {
+                expense: ['餐饮', '交通', '购物', '娱乐', '居住', '医疗', '其他'],
+                income: ['工资', '兼职', '奖金', '理财', '红包', '其他']
+            };
+
+            // --- 排序工具 ---
+            const sortRecords = (data) => {
+                return [...data].sort((a, b) => {
+                    const dateDiff = new Date(b.date) - new Date(a.date);
+                    return dateDiff !== 0 ? dateDiff : b.id - a.id;
+                });
+            };
+
+            // --- 持久化 ---
+            useEffect(() => {
+                localStorage.setItem('my_ledger_v8_data', JSON.stringify(records));
+                localStorage.setItem('my_ledger_v8_funds', initialFunds.toString());
+            }, [records, initialFunds]);
+
+            // --- 财务计算 ---
+            const stats = useMemo(() => {
+                const income = records.filter(r => r.type === 'income').reduce((s, r) => s + r.amount, 0);
+                const expense = records.filter(r => r.type === 'expense').reduce((s, r) => s + r.amount, 0);
+                return { income, expense, balance: initialFunds + income - expense };
+            }, [records, initialFunds]);
+
+            const timelineData = useMemo(() => {
+                const groups = records.reduce((acc, item) => {
+                    if (!acc[item.date]) acc[item.date] = { items: [], dailyNet: 0 };
+                    acc[item.date].items.push(item);
+                    acc[item.date].dailyNet += (item.type === 'income' ? item.amount : -item.amount);
+                    return acc;
+                }, {});
+                return Object.entries(groups).sort((a, b) => new Date(b[0]) - new Date(a[0]));
+            }, [records]);
+
+            // --- 操作函数 ---
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                const newRecord = { ...formData, id: Date.now(), amount: parseFloat(formData.amount) };
+                setRecords(prev => sortRecords([newRecord, ...prev]));
+                setFormData({ ...formData, amount: '', note: '' });
+            };
+
+            const handleUpdate = (e) => {
+                e.preventDefault();
+                setRecords(prev => sortRecords(prev.map(i => 
+                    i.id === editingItem.id ? { ...editingItem, amount: parseFloat(editingItem.amount) } : i
+                )));
+                setEditingItem(null);
+            };
+
+            const deleteRecord = (id) => {
+                if(confirm('确定删除？')) setRecords(prev => prev.filter(i => i.id !== id));
+            };
+
+            const handleImport = (e) => {
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    const data = XLSX.utils.sheet_to_json(XLSX.read(evt.target.result, {type:'binary'}).Sheets[XLSX.read(evt.target.result, {type:'binary'}).SheetNames[0]]);
+                    setRecords(prev => sortRecords([...data.map((r, index) => ({
+                        id: Date.now() + index,
+                        type: r['类型'] === '收入' ? 'income' : 'expense',
+                        date: r['日期'] || formData.date,
+                        amount: parseFloat(r['金额']) || 0,
+                        category: r['分类'] || '其他',
+                        note: r['备注'] || ''
+                    })), ...prev]));
+                };
+                reader.readAsBinaryString(e.target.files[0]);
+            };
+
+            const exportToExcel = () => {
+                const ws = XLSX.utils.json_to_sheet(records.map(i => ({
+                    '日期': i.date, '类型': i.type === 'income' ? '收入' : '支出', '金额': i.amount, '分类': i.category, '备注': i.note
+                })));
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "财务明细");
+                XLSX.writeFile(wb, `我的账单_${new Date().toLocaleDateString()}.xlsx`);
+            };
+
+            return (
+                <div class="max-w-5xl mx-auto p-4 md:p-8">
+                    {/* Header & Stats */}
+                    <div class="flex justify-between items-center mb-8">
+                        <h1 class="text-2xl font-black text-slate-800 tracking-tight">Financial Hub</h1>
+                        <div class="bg-slate-200 p-1 rounded-xl flex text-xs font-bold shadow-inner">
+                            <button onClick={()=>setViewMode('timeline')} class={`px-4 py-2 rounded-lg transition ${viewMode==='timeline'?'bg-white shadow-sm text-indigo-600':'text-slate-500'}`}>时间轴</button>
+                            <button onClick={()=>setViewMode('list')} class={`px-4 py-2 rounded-lg transition ${viewMode==='list'?'bg-white shadow-sm text-indigo-600':'text-slate-500'}`}>表格</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+                        <div class="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                            <p class="text-[10px] font-bold text-slate-400 uppercase mb-1">初始资金</p>
+                            <input type="number" value={initialFunds} onChange={e=>setInitialFunds(parseFloat(e.target.value)||0)} class="w-full font-black text-xl text-slate-800 bg-transparent outline-none focus:text-indigo-600 transition" />
+                        </div>
+                        <div class="bg-emerald-50/50 p-5 rounded-3xl border border-emerald-100"><p class="text-[10px] font-bold text-emerald-500 uppercase mb-1">总收入</p><p class="text-xl font-black text-emerald-600">¥ {stats.income.toFixed(2)}</p></div>
+                        <div class="bg-rose-50/50 p-5 rounded-3xl border border-rose-100"><p class="text-[10px] font-bold text-rose-500 uppercase mb-1">总支出</p><p class="text-xl font-black text-rose-600">¥ {stats.expense.toFixed(2)}</p></div>
+                        <div class={`p-5 rounded-3xl shadow-lg transition-all ${stats.balance >= 0 ? 'bg-indigo-600 text-white shadow-indigo-200' : 'bg-rose-600 text-white shadow-rose-200'}`}>
+                            <p class="text-[10px] font-bold opacity-70 uppercase mb-1">当前余额</p>
+                            <p class="text-xl font-black">¥ {stats.balance.toFixed(2)}</p>
+                        </div>
+                    </div>
+
+                    {/* New Record Form */}
+                    <div class="bg-white p-6 rounded-[2.5rem] shadow-sm border border-slate-100 mb-10">
+                        <form onSubmit={handleSubmit} class="space-y-6">
+                            <div class="flex justify-center">
+                                <div class="bg-slate-100 p-1 rounded-2xl flex w-full max-w-xs">
+                                    <button type="button" onClick={()=>setFormData({...formData, type:'expense', category:'餐饮'})} class={`flex-1 py-2 rounded-xl text-sm font-bold transition ${formData.type==='expense'?'bg-white text-rose-500 shadow-sm':'text-slate-500'}`}>支出</button>
+                                    <button type="button" onClick={()=>setFormData({...formData, type:'income', category:'工资'})} class={`flex-1 py-2 rounded-xl text-sm font-bold transition ${formData.type==='income'?'bg-white text-emerald-500 shadow-sm':'text-slate-500'}`}>收入</button>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+                                <input type="number" step="0.01" required value={formData.amount} onChange={e=>setFormData({...formData, amount:e.target.value})} class="p-4 bg-slate-50 rounded-2xl outline-none focus:ring-2 focus:ring-indigo-500 font-bold" placeholder="金额" />
+                                <select value={formData.category} onChange={e=>setFormData({...formData, category:e.target.value})} class="p-4 bg-slate-50 rounded-2xl outline-none font-bold text-slate-600">
+                                    {categories[formData.type].map(c => <option key={c}>{c}</option>)}
+                                </select>
+                                <input type="date" value={formData.date} onChange={e=>setFormData({...formData, date:e.target.value})} class="p-4 bg-slate-50 rounded-2xl outline-none font-bold text-slate-600" />
+                                <button type="submit" class={`p-4 rounded-2xl font-black text-white transition ${formData.type==='expense'?'bg-rose-500 hover:bg-rose-600':'bg-emerald-500 hover:bg-emerald-600'}`}>保存</button>
+                                <input type="text" placeholder="添加备注..." value={formData.note} onChange={e=>setFormData({...formData, note:e.target.value})} class="md:col-span-4 p-4 bg-slate-50 rounded-2xl outline-none" />
+                            </div>
+                        </form>
+                    </div>
+
+                    {/* Data View */}
+                    {viewMode === 'timeline' ? (
+                        <div class="space-y-12">
+                            {timelineData.map(([date, data], idx) => (
+                                <div key={date} class="relative pl-10">
+                                    {idx !== timelineData.length - 1 && <div class="timeline-line"></div>}
+                                    <div class="absolute left-0 top-1.5 w-5 h-5 bg-white border-[5px] border-indigo-500 rounded-full z-10 shadow-sm"></div>
+                                    <div class="flex justify-between items-center mb-6">
+                                        <h3 class="text-xl font-black text-slate-800">{date}</h3>
+                                        <span class={`text-[10px] font-black px-2 py-1 rounded-md ${data.dailyNet >= 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>日净额 {data.dailyNet.toFixed(2)}</span>
+                                    </div>
+                                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                        {data.items.map(item => (
+                                            <div key={item.id} class="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm hover:border-indigo-200 transition group relative">
+                                                <div class="flex justify-between items-center">
+                                                    <div>
+                                                        <p class="text-slate-800 font-bold mb-1">{item.note || '未命名事项'}</p>
+                                                        <span class={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${item.type==='income'?'bg-emerald-50 text-emerald-500':'bg-rose-50 text-rose-500'}`}>{item.category}</span>
+                                                    </div>
+                                                    <div class="text-right">
+                                                        <p class={`text-lg font-black ${item.type==='income'?'text-emerald-600':'text-slate-800'}`}>{item.type==='income'?'+':'-'}{item.amount.toFixed(2)}</p>
+                                                        <div class="flex gap-2 justify-end opacity-0 group-hover:opacity-100 transition">
+                                                            <button onClick={()=>setEditingItem(item)} class="text-[10px] text-indigo-500 font-bold">编辑</button>
+                                                            <button onClick={()=>deleteRecord(item.id)} class="text-[10px] text-rose-400 font-bold">删除</button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <div class="bg-white rounded-[2rem] border border-slate-100 overflow-hidden shadow-sm">
+                            <table class="w-full text-left">
+                                <thead class="bg-slate-50 text-[10px] font-black text-slate-400 uppercase tracking-widest border-b">
+                                    <tr><th class="p-6">日期</th><th class="p-6">分类与备注</th><th class="p-6">金额</th><th class="p-6 text-right">操作</th></tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-50">
+                                    {records.map(item => (
+                                        <tr key={item.id} class="hover:bg-indigo-50/30 transition group">
+                                            <td class="p-6 text-slate-500 font-bold">{item.date}</td>
+                                            <td class="p-6">
+                                                <span class={`text-[9px] font-black px-2 py-1 rounded mr-3 ${item.type==='income'?'bg-emerald-100 text-emerald-700':'bg-rose-100 text-rose-700'}`}>{item.category}</span>
+                                                <span class="text-slate-600 font-medium">{item.note || '-'}</span>
+                                            </td>
+                                            <td class={`p-6 font-black text-lg ${item.type==='income'?'text-emerald-600':'text-slate-800'}`}>{item.type==='income'?'+':'-'}{item.amount.toFixed(2)}</td>
+                                            <td class="p-6 text-right space-x-4">
+                                                <button onClick={()=>setEditingItem(item)} class="text-slate-300 hover:text-indigo-500 transition text-xl">✎</button>
+                                                <button onClick={()=>deleteRecord(item.id)} class="text-slate-300 hover:text-rose-500 transition text-xl">✕</button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+
+                    {/* --- Edit Modal --- */}
+                    {editingItem && (
+                        <div class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+                            <div class="bg-white w-full max-w-lg rounded-[2.5rem] shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
+                                <div class="p-8">
+                                    <div class="flex justify-between items-center mb-6">
+                                        <h2 class="text-xl font-black text-slate-800">编辑记账记录</h2>
+                                        <button onClick={()=>setEditingItem(null)} class="text-slate-400 hover:text-slate-600">✕</button>
+                                    </div>
+                                    <form onSubmit={handleUpdate} class="space-y-5">
+                                        <div class="flex bg-slate-100 p-1 rounded-2xl">
+                                            <button type="button" onClick={()=>setEditingItem({...editingItem, type:'expense', category:'餐饮'})} class={`flex-1 py-2 rounded-xl text-sm font-bold transition ${editingItem.type==='expense'?'bg-white text-rose-500 shadow-sm':'text-slate-500'}`}>支出</button>
+                                            <button type="button" onClick={()=>setEditingItem({...editingItem, type:'income', category:'工资'})} class={`flex-1 py-2 rounded-xl text-sm font-bold transition ${editingItem.type==='income'?'bg-white text-emerald-500 shadow-sm':'text-slate-500'}`}>收入</button>
+                                        </div>
+                                        <div class="grid grid-cols-2 gap-4">
+                                            <div class="col-span-1">
+                                                <label class="text-[10px] font-bold text-slate-400 ml-2 mb-1 block">金额</label>
+                                                <input type="number" step="0.01" required value={editingItem.amount} onChange={e=>setEditingItem({...editingItem, amount:e.target.value})} class="w-full p-4 bg-slate-50 rounded-2xl outline-none focus:ring-2 focus:ring-indigo-500 font-bold" />
+                                            </div>
+                                            <div class="col-span-1">
+                                                <label class="text-[10px] font-bold text-slate-400 ml-2 mb-1 block">分类</label>
+                                                <select value={editingItem.category} onChange={e=>setEditingItem({...editingItem, category:e.target.value})} class="w-full p-4 bg-slate-50 rounded-2xl outline-none font-bold">
+                                                    {categories[editingItem.type].map(c => <option key={c}>{c}</option>)}
+                                                </select>
+                                            </div>
+                                            <div class="col-span-2">
+                                                <label class="text-[10px] font-bold text-slate-400 ml-2 mb-1 block">日期</label>
+                                                <input type="date" value={editingItem.date} onChange={e=>setEditingItem({...editingItem, date:e.target.value})} class="w-full p-4 bg-slate-50 rounded-2xl outline-none font-bold" />
+                                            </div>
+                                            <div class="col-span-2">
+                                                <label class="text-[10px] font-bold text-slate-400 ml-2 mb-1 block">备注</label>
+                                                <input type="text" value={editingItem.note} onChange={e=>setEditingItem({...editingItem, note:e.target.value})} class="w-full p-4 bg-slate-50 rounded-2xl outline-none font-medium" />
+                                            </div>
+                                        </div>
+                                        <div class="flex gap-3 pt-4">
+                                            <button type="button" onClick={()=>setEditingItem(null)} class="flex-1 p-4 rounded-2xl font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 transition">取消</button>
+                                            <button type="submit" class="flex-1 p-4 rounded-2xl font-black text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-100 transition">保存修改</button>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Toolbar */}
+                    <div class="fixed bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-8 bg-white/90 backdrop-blur-md shadow-2xl border border-slate-200 px-10 py-5 rounded-full z-40">
+                        <button onClick={()=>fileInputRef.current.click()} class="text-[10px] font-black text-slate-500 hover:text-indigo-600 uppercase tracking-widest">导入数据</button>
+                        <div class="w-px h-6 bg-slate-200"></div>
+                        <button onClick={exportToExcel} class="text-[10px] font-black text-slate-500 hover:text-emerald-600 uppercase tracking-widest">导出 EXCEL</button>
+                        <input type="file" ref={fileInputRef} onChange={handleImport} class="hidden" accept=".xlsx,.xls" />
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>

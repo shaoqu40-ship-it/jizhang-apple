@@ -1,0 +1,22 @@
+{
+  "short_name": "极简记账",
+  "name": "极简记账 Pro - 个人财务管理",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ],
+  "start_url": "./index.html",
+  "background_color": "#4F46E5",
+  "display": "standalone",
+  "scope": "./",
+  "theme_color": "#4F46E5",
+  "description": "基于 React 和 LocalStorage 的极简个人记账工具"
+}
